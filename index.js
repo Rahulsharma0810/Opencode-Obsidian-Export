@@ -1,51 +1,58 @@
-// Plugin opencode: auto-save session ke Obsidian vault tiap session.idle
-// Pakai: tinggal tambah "opencode-obsidian-export" ke plugin list di opencode.json
-// Set env OBSIDIAN_VAULT_PATH ke path vault Obsidian lo, beres.
+// opencode-obsidian-export — OpenCode V2 plugin
+//
+// Auto-saves each session to an Obsidian vault when a turn finishes, plus a
+// manual `export_to_obsidian` tool (used by the /export2obsidian-summary and
+// /export2obsidian-transcript commands).
+//
+// V2 plugin shape (https://opencode.ai/docs/build/plugins/server): default
+// export `{ id, setup(ctx) }`; setup returns the cleanup function.
+//   - Tool: `ctx.tool.transform((editor) => editor.add({ name, description,
+//     input (JSON Schema), options, execute(input, context) }))`; execute
+//     returns `{ content: string }` and `context.sessionID` is the caller.
+//   - Auto export: `ctx.event.subscribe({ types, signal })`; a finished turn
+//     is `session.execution.succeeded` with the id at `event.data.sessionID`
+//     (V2 has no `session.idle`).
+//   - Reads: `ctx.session.get({ sessionID })` and `ctx.session.context(
+//     { sessionID })` (flat messages; only those after the last compaction).
+//
+// Set OBSIDIAN_VAULT_PATH to your vault and you're done.
 
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { writeFile, appendFile, readFile, mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
-const execFileAsync = promisify(execFile);
-
 const PKG_NAME = "opencode-obsidian-export";
-const PKG_VERSION = "1.0.0";
+const PKG_VERSION = "2.0.0";
 
-// ─── Config dari env var ────────────────────────────────────────────────
-// WAJIB: OBSIDIAN_VAULT_PATH — path ke vault Obsidian
-// Opsional:
-//   OPENCODE_LOG_SUBDIR     — subfolder di vault (default: "OpenCode-Logs")
-//   OPENCODE_USER_NAME      — label user di markdown   (default: "You")
-//   OPENCODE_ASSISTANT_NAME — label assistant           (default: "Assistant")
-//   OPENCODE_SESSION_PREFIX — prefix di judul note      (default: "Session")
+// ─── Config from env vars ───────────────────────────────────────────────
+// REQUIRED: OBSIDIAN_VAULT_PATH
+// Optional:
+//   OPENCODE_LOG_SUBDIR       subfolder in the vault (default "OpenCode-Logs")
+//   OPENCODE_USER_NAME        user label in markdown (default "You")
+//   OPENCODE_ASSISTANT_NAME   assistant label        (default "Assistant")
+//   OPENCODE_SESSION_PREFIX   note title prefix      (default "Session")
+//   OPENCODE_FILENAME_FORMAT  tokens {date} {hostname} {title} {sessionId}
 
 function getConfig() {
-  const vaultPath = process.env.OBSIDIAN_VAULT_PATH;
-  const logSubdir = process.env.OPENCODE_LOG_SUBDIR || "OpenCode-Logs";
-  const userName = process.env.OPENCODE_USER_NAME || "You";
-  const assistantName = process.env.OPENCODE_ASSISTANT_NAME || "Assistant";
-  const sessionPrefix = process.env.OPENCODE_SESSION_PREFIX || "Session";
-
-  return { vaultPath, logSubdir, userName, assistantName, sessionPrefix };
+  return {
+    vaultPath: process.env.OBSIDIAN_VAULT_PATH,
+    logSubdir: process.env.OPENCODE_LOG_SUBDIR || "OpenCode-Logs",
+    userName: process.env.OPENCODE_USER_NAME || "You",
+    assistantName: process.env.OPENCODE_ASSISTANT_NAME || "Assistant",
+    sessionPrefix: process.env.OPENCODE_SESSION_PREFIX || "Session",
+    filenameFormat: process.env.OPENCODE_FILENAME_FORMAT || "{date} - {title}",
+  };
 }
 
 function resolveLogDir(vaultPath, logSubdir) {
-  // Expand ~/ kalau user pake path relatif home
   const resolved = vaultPath.startsWith("~")
     ? path.join(os.homedir(), vaultPath.slice(1))
     : vaultPath;
-
   return path.join(resolved, logSubdir);
 }
 
-// ─── Silent logging (ke file, bukan stdout/stderr) ──────────────────────
-// Plugin ini sengaja gak pernah console.log/console.error ke terminal,
-// karena `opencode export <id>` jalan di child process — stdout dipake
-// buat nerima JSON. Console.log nyampur -> JSON.parse gagal.
-// Stderr juga muncul di TUI opencode sebagai teks merah — ganggu.
-// Semua log dialihin ke file .plugin.log di folder log vault.
+// ─── Silent logging (to file, never stdout/stderr) ──────────────────────
+// Plugin output on stderr shows up in the TUI as red text. Keep it in a file.
 
 let LOG_DIR = null;
 let PLUGIN_LOG_FILE = null;
@@ -65,39 +72,65 @@ async function logToFile(message) {
   if (!dir) return;
   try {
     await mkdir(dir, { recursive: true });
-    const line = `[${new Date().toISOString()}] ${message}\n`;
-    await appendFile(PLUGIN_LOG_FILE, line);
+    await appendFile(PLUGIN_LOG_FILE, `[${new Date().toISOString()}] ${message}\n`);
   } catch {
-    // Logging gagal -> diemin, jangan bikin crash
+    // logging must never break the plugin
   }
 }
 
-// ─── jsonrepair: optional, auto-fix JSON cacat ──────────────────────────
-let jsonrepair = null;
-try {
-  ({ jsonrepair } = await import("jsonrepair"));
-} catch {
-  await logToFile(
-    `${PKG_NAME}: library 'jsonrepair' gak ke-load. JSON auto-repair disabled. ` +
-    "Ini bukan error — plugin tetap jalan normal."
-  );
+// ─── v2 shape normalisers ───────────────────────────────────────────────
+// v1 messages looked like { info: { role }, parts: [...] } with tool parts
+// keyed on `.tool`. v2 messages are flat: { type, content: [...] } with tool
+// parts keyed on `.name`, and plain-text messages carrying `.text` directly.
+// These readers accept either shape so the plugin survives further churn.
+
+function msgRole(msg) {
+  return msg?.type || msg?.info?.role || "unknown";
 }
 
-// Default maxBuffer Node cuma 1MB, gampang kepotong pas sesi panjang.
-const EXPORT_MAX_BUFFER = 1024 * 1024 * 100; // 100MB
+function msgParts(msg) {
+  if (Array.isArray(msg?.content)) return msg.content;
+  if (Array.isArray(msg?.parts)) return msg.parts;
+  if (typeof msg?.text === "string" && msg.text) return [{ type: "text", text: msg.text }];
+  return [];
+}
+
+function partToolName(part) {
+  return part?.name || part?.tool || "";
+}
+
+function sessionDirectory(info) {
+  return info?.location?.directory || info?.directory || "";
+}
+
+// Only real conversation goes into the note. v2 also emits system, synthetic,
+// idle and agent-switched messages, which are machinery rather than dialogue.
+const TRANSCRIPT_ROLES = new Set(["user", "assistant"]);
 
 // ─── Helpers ────────────────────────────────────────────────────────────
 
 function sanitizeTitle(title) {
-  return title
-    .replace(/[\\/:*?"<>|]/g, "") // karakter ilegal di filename
+  return String(title)
+    .replace(/[\\/:*?"<>|]/g, "")
     .trim()
     .slice(0, 60);
 }
 
+// Tokens: {date} {hostname} {title} {sessionId}. Always ends in ".md".
+function buildFilename(format, tokens) {
+  let name = format.replace(
+    /\{(date|hostname|title|sessionId)\}/g,
+    (_, k) => tokens[k] ?? ""
+  );
+  name = name.replace(/\s{2,}/g, " ").replace(/^[\s-]+|[\s-]+$/g, "").trim();
+  if (!name) name = tokens.title || tokens.sessionId || "session";
+  if (!name.toLowerCase().endsWith(".md")) name += ".md";
+  return name;
+}
+
 function extractText(parts) {
   return parts
-    .filter((p) => p.type === "text")
+    .filter((p) => p.type === "text" && typeof p.text === "string")
     .map((p) => p.text)
     .join("\n\n")
     .trim();
@@ -108,39 +141,205 @@ function extractToolNotes(parts) {
     .filter((p) => p.type === "tool")
     .map((p) => {
       const input = p.state?.input ? JSON.stringify(p.state.input) : "";
-      return `> 🔧 tool: \`${p.tool}\` ${input}`;
+      return `> 🔧 tool: \`${partToolName(p)}\` ${input}`;
     });
 }
 
-function messagesToMarkdown(session, cfg) {
-  const info = session.info || {};
+// ─── Agent-context extraction ───────────────────────────────────────────
+// Beyond the raw transcript, distill a compact summary so a FUTURE agent can
+// @-load this note and resume without re-deriving everything.
+
+const YAML_ESCAPE = (s) =>
+  typeof s === "string" && /[:#\-?\[\]{}&*!|>'"%@`\n]/.test(s)
+    ? JSON.stringify(s)
+    : s;
+
+const FILE_ARG_KEYS = ["filePath", "path", "file"];
+
+function extractFilesTouched(messages) {
+  const files = new Set();
+  for (const msg of messages) {
+    for (const p of msgParts(msg)) {
+      if (p.type !== "tool") continue;
+      const input = p.state?.input || {};
+      for (const k of FILE_ARG_KEYS) {
+        if (typeof input[k] === "string") files.add(input[k]);
+      }
+    }
+  }
+  return [...files];
+}
+
+function extractToolUsage(messages) {
+  const counts = new Map();
+  for (const msg of messages) {
+    for (const p of msgParts(msg)) {
+      if (p.type !== "tool") continue;
+      const name = partToolName(p);
+      if (!name) continue;
+      counts.set(name, (counts.get(name) || 0) + 1);
+    }
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+}
+
+// Line-based heuristics: cheap, deterministic, no extra LLM call.
+const HIGHLIGHT_PATTERNS = [
+  { tag: "decision", re: /\b(decided|chose|going with|we will|approach:|plan:)\b/i },
+  { tag: "gotcha", re: /\b(gotcha|caveat|note that|be careful|important:|warning|caution|beware)\b/i },
+  { tag: "todo", re: /\b(todo|follow-?up|next step|remaining|still need|not yet)\b/i },
+  { tag: "fix", re: /\b(root cause|the bug|the issue was|fixed by|because)\b/i },
+];
+
+function extractHighlights(messages, max = 12) {
+  const out = [];
+  for (const msg of messages) {
+    if (msgRole(msg) !== "assistant") continue;
+    for (const p of msgParts(msg)) {
+      if (p.type !== "text" || !p.text) continue;
+      for (const raw of p.text.split(/\n+/)) {
+        const line = raw.trim().replace(/^[-*>#\s]+/, "");
+        if (line.length < 12 || line.length > 240) continue;
+        for (const { tag, re } of HIGHLIGHT_PATTERNS) {
+          if (re.test(line)) {
+            out.push({ tag, line });
+            break;
+          }
+        }
+        if (out.length >= max) return out;
+      }
+    }
+  }
+  return out;
+}
+
+// First substantive user message = the session's goal.
+function extractGoal(messages) {
+  for (const msg of messages) {
+    if (msgRole(msg) !== "user") continue;
+    const text = extractText(msgParts(msg));
+    if (text) return text.slice(0, 400);
+  }
+  return "";
+}
+
+function formatModel(model) {
+  if (!model) return "";
+  if (typeof model === "string") return model;
+  const provider = model.providerID ? `${model.providerID}/` : "";
+  return `${provider}${model.id || ""}`;
+}
+
+function formatTokens(tokens) {
+  if (!tokens) return "";
+  const cache = tokens.cache || {};
+  const parts = [
+    typeof tokens.input === "number" ? `in ${tokens.input}` : null,
+    typeof tokens.output === "number" ? `out ${tokens.output}` : null,
+    typeof tokens.reasoning === "number" && tokens.reasoning ? `reasoning ${tokens.reasoning}` : null,
+    typeof cache.read === "number" && cache.read ? `cache-read ${cache.read}` : null,
+    typeof cache.write === "number" && cache.write ? `cache-write ${cache.write}` : null,
+  ].filter(Boolean);
+  return parts.join(", ");
+}
+
+function buildAgentContext(info, messages, cfg, opts = {}) {
+  const goal = extractGoal(messages);
+  const files = extractFilesTouched(messages);
+  const tools = extractToolUsage(messages);
+  const highlights = extractHighlights(messages);
+  const diff = info.summary || {};
+  const summary = typeof opts.summary === "string" ? opts.summary.trim() : "";
+
+  const fm = [
+    "---",
+    `session_id: ${YAML_ESCAPE(info.id || "unknown")}`,
+    `title: ${YAML_ESCAPE(info.title || "")}`,
+    `created: ${new Date(info.time?.created || Date.now()).toISOString()}`,
+    `updated: ${new Date(info.time?.updated || Date.now()).toISOString()}`,
+    `agent: ${YAML_ESCAPE(info.agent || "")}`,
+    `model: ${YAML_ESCAPE(formatModel(info.model))}`,
+    `directory: ${YAML_ESCAPE(sessionDirectory(info))}`,
+    `resume_cmd: ${YAML_ESCAPE(`opencode --session ${info.id || ""}`)}`,
+    "tags: [opencode-session, agent-context]",
+    "---",
+    "",
+  ];
+
+  const ctx = ["## 🧭 Agent Context", ""];
+  if (goal) ctx.push(`**Goal:** ${goal.replace(/\n/g, " ")}`, "");
+
+  // Agent-written narrative summary, passed in via the export_to_obsidian
+  // tool. Placed first so a future agent reads it before anything else.
+  // Absent on automatic (finished-turn) exports.
+  if (summary) ctx.push("### 📝 Summary", "", summary, "");
+
+  if (highlights.length) {
+    ctx.push("**Highlights:**");
+    for (const h of highlights) ctx.push(`- \`${h.tag}\` — ${h.line}`);
+    ctx.push("");
+  }
+
+  if (files.length) {
+    ctx.push("**Files touched:**");
+    for (const f of files.slice(0, 30)) ctx.push(`- \`${f}\``);
+    if (files.length > 30) ctx.push(`- …and ${files.length - 30} more`);
+    ctx.push("");
+  }
+
+  if (tools.length) {
+    ctx.push("**Tools used:** " + tools.map(([t, n]) => `${t}×${n}`).join(", "), "");
+  }
+
+  if (typeof diff.additions === "number") {
+    ctx.push(
+      `**Diff stat:** +${diff.additions} / -${diff.deletions} across ${diff.files} file(s)`,
+      ""
+    );
+  }
+
+  const tokenLine = formatTokens(info.tokens);
+  if (tokenLine) ctx.push(`**Tokens:** ${tokenLine}`, "");
+  if (typeof info.cost === "number" && info.cost > 0) {
+    ctx.push(`**Cost:** $${info.cost.toFixed(4)}`, "");
+  }
+
+  ctx.push("---", "");
+  return fm.join("\n") + ctx.join("\n");
+}
+
+function messagesToMarkdown(info, messages, cfg, opts = {}) {
   const title = info.title || info.id || "Untitled Session";
   const sessionId = info.id || "unknown";
   const createdMs = info.time?.created || Date.now();
 
-  const lines = [
+  const lines = [buildAgentContext(info, messages, cfg, opts)];
+
+  // Summary-only notes stop after the Agent Context block.
+  if (opts.transcript === false) {
+    return { markdown: lines.join("\n"), title, sessionId, createdMs };
+  }
+
+  lines.push(
     `# ${cfg.sessionPrefix}: ${title}`,
     "",
     `session_id: ${sessionId}`,
     `created: ${new Date(createdMs).toISOString()}`,
     "",
     "---",
-    "",
-  ];
+    ""
+  );
 
-  for (const msg of session.messages || []) {
-    const role = msg.info?.role || "unknown";
-    const parts = msg.parts || [];
+  for (const msg of messages) {
+    const role = msgRole(msg);
+    if (!TRANSCRIPT_ROLES.has(role)) continue;
+
+    const parts = msgParts(msg);
     const text = extractText(parts);
     const toolNotes = extractToolNotes(parts);
-
     if (!text && toolNotes.length === 0) continue;
 
-    lines.push(
-      role === "user"
-        ? `## 🧑 ${cfg.userName}`
-        : `## 🤖 ${cfg.assistantName}`
-    );
+    lines.push(role === "user" ? `## 🧑 ${cfg.userName}` : `## 🤖 ${cfg.assistantName}`);
     if (toolNotes.length) lines.push(...toolNotes, "");
     if (text) lines.push(text);
     lines.push("");
@@ -149,22 +348,18 @@ function messagesToMarkdown(session, cfg) {
   return { markdown: lines.join("\n"), title, sessionId, createdMs };
 }
 
-// ─── Session index (track mapping session → filename) ───────────────────
-const INDEX_FILE_CACHE = new Map();
+// ─── Session index (session+kind → filename) ────────────────────────────
 
 function getIndexFilePath() {
   const dir = ensureLogDir();
-  if (!dir) return null;
-  return path.join(dir, ".session-index.json");
+  return dir ? path.join(dir, ".session-index.json") : null;
 }
 
 async function loadIndex() {
   const indexPath = getIndexFilePath();
   if (!indexPath) return {};
-
   try {
-    const raw = await readFile(indexPath, "utf-8");
-    return JSON.parse(raw);
+    return JSON.parse(await readFile(indexPath, "utf-8"));
   } catch {
     return {};
   }
@@ -173,118 +368,301 @@ async function loadIndex() {
 async function saveIndex(index) {
   const indexPath = getIndexFilePath();
   if (!indexPath) return;
-
   await writeFile(indexPath, JSON.stringify(index, null, 2));
 }
 
-// ─── Export session dari opencode CLI ───────────────────────────────────
-async function exportSession(sessionId) {
-  const { stdout } = await execFileAsync("opencode", ["export", sessionId], {
-    maxBuffer: EXPORT_MAX_BUFFER,
-  });
+// ─── Fetch a session through the plugin context ─────────────────────────
+// `ctx.session.get()` returns the Session record and `ctx.session.context()`
+// the flat message list that msgRole/msgParts above read. Both are unwrapped
+// defensively in case a client wraps the payload in `{ data }`.
 
-  // CLI kadang ngeprint teks lain ke stdout bareng JSON-nya.
-  // Potong dari { pertama ke } terakhir biar sampah gak ikut ke parser.
-  const firstBrace = stdout.indexOf("{");
-  const lastBrace = stdout.lastIndexOf("}");
-  const jsonSlice =
-    firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace
-      ? stdout.slice(firstBrace, lastBrace + 1)
-      : stdout;
+const unwrap = (value) =>
+  value && typeof value === "object" && !Array.isArray(value) && "data" in value && !("id" in value)
+    ? value.data
+    : value;
+
+async function fetchSession(ctx, sessionID) {
+  const [info, messages] = await Promise.all([
+    ctx.session.get({ sessionID }),
+    ctx.session.context({ sessionID }),
+  ]);
+  const messageList = unwrap(messages);
+  return {
+    info: unwrap(info) || {},
+    messages: Array.isArray(messageList) ? messageList : [],
+  };
+}
+
+// ─── Export one session → write the note ────────────────────────────────
+// Returns the absolute path written, or null when skipped.
+
+async function writeSessionNote(ctx, sessionId, cfg, opts = {}) {
+  if (!cfg.vaultPath) return null;
+
+  const { info, messages } = await fetchSession(ctx, sessionId);
+  const { markdown, title, createdMs } = messagesToMarkdown(info, messages, cfg, opts);
+
+  const dateStr = new Date(createdMs).toISOString().slice(0, 10);
+  const safeTitle = sanitizeTitle(title);
+
+  // Summary and transcript notes for the SAME session must coexist rather
+  // than overwrite each other, so the kind is part of both name and index key.
+  const kind = opts.transcript === false ? "Summary" : "Transcript";
+  const tokens = {
+    date: dateStr,
+    title: safeTitle,
+    hostname: sanitizeTitle(os.hostname().split(".")[0]),
+    sessionId,
+  };
+
+  let filename;
+  if (opts.filename) {
+    filename = buildFilename(String(opts.filename), tokens);
+  } else {
+    const base = buildFilename(cfg.filenameFormat, tokens).replace(/\.md$/i, "");
+    filename = `${base} ${kind}.md`;
+  }
+
+  const logDir = resolveLogDir(cfg.vaultPath, cfg.logSubdir);
+  await mkdir(logDir, { recursive: true });
+
+  const indexKey = `${sessionId}::${kind}`;
+  const index = await loadIndex();
+  const previousFilename = index[indexKey];
+  if (previousFilename && previousFilename !== filename) {
+    await unlink(path.join(logDir, previousFilename)).catch(() => {});
+  }
+
+  const fullPath = path.join(logDir, filename);
+  await writeFile(fullPath, markdown);
+
+  index[indexKey] = filename;
+  await saveIndex(index);
+
+  return fullPath;
+}
+
+// ─── Shared state across plugin instances ───────────────────────────────
+// setup() runs once per location, so one process can hold several instances.
+// They share one write queue (the session index is read-modify-write, so
+// writes must not interleave) and one set of seen event ids (every instance
+// receives every event; only the first handles it).
+
+const GLOBAL_KEY = "__opencodeObsidianExportShared";
+
+function shared() {
+  return (globalThis[GLOBAL_KEY] ??= { queue: Promise.resolve(), seen: new Set() });
+}
+
+function enqueueWrite(fn) {
+  const state = shared();
+  const next = state.queue.then(fn);
+  state.queue = next.catch(() => {});
+  return next;
+}
+
+// True the first time an event id is seen process-wide.
+function firstSight(eventId) {
+  if (!eventId) return true;
+  const { seen } = shared();
+  if (seen.has(eventId)) return false;
+  seen.add(eventId);
+  if (seen.size > 2000) {
+    for (const id of seen) {
+      seen.delete(id);
+      if (seen.size <= 1500) break;
+    }
+  }
+  return true;
+}
+
+// ─── Tool definition ────────────────────────────────────────────────────
+
+const TOOL_NAME = "export_to_obsidian";
+
+const TOOL_DESCRIPTION =
+  "Export the current (or a specified) opencode session to the " +
+  "Obsidian vault as a markdown note. Before calling, WRITE a concise " +
+  "narrative `summary` of the session so a future agent can resume " +
+  "without re-reading the whole transcript: what the goal was, what " +
+  "was actually done, key decisions/gotchas, the current state, and " +
+  "clear next steps. Use when the user asks to save/export/sync the " +
+  "session to Obsidian.";
+
+const TOOL_INPUT = {
+  type: "object",
+  properties: {
+    sessionId: {
+      type: "string",
+      description: "Session id to export. Omit to export the current session.",
+    },
+    summary: {
+      type: "string",
+      description:
+        "A concise narrative summary YOU (the agent) write for the " +
+        "note's Agent Context block. Cover: goal, what was done, key " +
+        "decisions/gotchas, current state, and next steps. Markdown " +
+        "allowed. Omit only if there is genuinely nothing to summarize.",
+    },
+    transcript: {
+      type: "boolean",
+      description:
+        "true (default) writes the full transcript note. false writes a " +
+        "summary-only note (Agent Context block, no message dump).",
+    },
+    filename: {
+      type: "string",
+      description:
+        "Optional filename override. Tokens {date} {hostname} {title} " +
+        "{sessionId} are expanded; '.md' is added if missing.",
+    },
+  },
+  additionalProperties: false,
+};
+
+// Manual export trigger, so the user or agent can export on demand.
+async function executeExport(ctx, input, context) {
+  const currentCfg = getConfig();
+  if (!currentCfg.vaultPath) {
+    return (
+      "OBSIDIAN_VAULT_PATH is not set — cannot export. " +
+      'Set it, e.g. export OBSIDIAN_VAULT_PATH="/path/to/vault".'
+    );
+  }
+
+  const sid = input?.sessionId || context?.sessionID;
+  if (!sid) return "No session id available. Pass sessionId explicitly.";
 
   try {
-    return JSON.parse(jsonSlice);
-  } catch (firstErr) {
-    // Coba repair kalo jsonrepair tersedia
-    if (jsonrepair) {
-      try {
-        const repaired = jsonrepair(jsonSlice);
-        const session = JSON.parse(repaired);
-        await logToFile(
-          `sesi ${sessionId}: JSON cacat, berhasil di-repair.`
-        );
-        return session;
-      } catch {
-        // lanjut ke dump
-      }
-    }
-
-    // Dump stdout mentah buat debugging
-    const dir = ensureLogDir();
-    if (dir) {
-      const debugPath = path.join(dir, `.debug-export-${sessionId}.txt`);
-      try {
-        await mkdir(dir, { recursive: true });
-        await writeFile(debugPath, stdout ?? "");
-        await logToFile(
-          `sesi ${sessionId}: gagal parse (length: ${stdout?.length ?? 0}). Debug: ${debugPath}`
-        );
-      } catch (dumpErr) {
-        await logToFile(
-          `sesi ${sessionId}: gagal parse + gagal dump: ${dumpErr}`
-        );
-      }
-    }
-    throw firstErr;
+    const written = await enqueueWrite(() =>
+      writeSessionNote(ctx, sid, currentCfg, {
+        summary: input?.summary,
+        transcript: input?.transcript,
+        filename: input?.filename,
+      })
+    );
+    return written
+      ? `Exported session ${sid} → ${written}`
+      : `Nothing written for session ${sid}.`;
+  } catch (err) {
+    await logToFile(`manual export failed: ${err?.stack || err}`);
+    return `Export failed for ${sid}: ${err?.message || err}`;
   }
 }
 
-// ─── Plugin entry — dipanggil opencode ──────────────────────────────────
+// ─── Auto export on finished turn ───────────────────────────────────────
+// Only a successful run counts (V2 emits session.execution.failed and
+// .interrupted separately), matching opencode-autotitle.js.
 
-export const ExportToObsidian = async ({ project, directory }) => {
-  // Validasi config di startup
-  const cfg = getConfig();
-  if (!cfg.vaultPath) {
-    // Kita gak bisa console.error di sini karena bisa nyampur.
-    // Log ke file doang.
-    await logToFile(
-      `${PKG_NAME} v${PKG_VERSION}: ERROR — OBSIDIAN_VAULT_PATH belum di-set!\n` +
-      "Plugin aktif tapi gak bakal nulis apa-apa sampe env var di-set.\n" +
-      `  Linux/Mac:  export OBSIDIAN_VAULT_PATH="/path/ke/vault"\n` +
-      `  Windows:    $env:OBSIDIAN_VAULT_PATH = "C:\\Users\\...\\vault"\n` +
-      "  (taruh di ~/.bashrc / PowerShell profile biar permanen)"
-    );
-  } else {
-    await logToFile(
-      `${PKG_NAME} v${PKG_VERSION} loaded. Logs → ${resolveLogDir(cfg.vaultPath, cfg.logSubdir)}`
-    );
+const DONE_EVENTS = new Set(["session.execution.succeeded"]);
+
+const eventProps = (event) => event?.data ?? event?.properties ?? {};
+
+async function autoExport(ctx, sid) {
+  const currentCfg = getConfig();
+  if (!currentCfg.vaultPath) return;
+  try {
+    await enqueueWrite(() => writeSessionNote(ctx, sid, currentCfg));
+  } catch (err) {
+    await logToFile(`auto export failed for ${sid}: ${err?.stack || err}`);
   }
+}
 
-  return {
-    event: async ({ event }) => {
-      if (event.type !== "session.idle") return;
-
-      const sessionId = event.properties?.sessionID || event.sessionID;
-      if (!sessionId) return;
-
-      const currentCfg = getConfig();
-      if (!currentCfg.vaultPath) return; // env var gak di-set, skip
-
+function subscribeToFinishedTurns(ctx, signal) {
+  if (!ctx.event?.subscribe) {
+    void logToFile("ctx.event.subscribe unavailable; auto export disabled");
+    return;
+  }
+  void (async () => {
+    let backoff = 1000;
+    while (!signal.aborted) {
       try {
-        const session = await exportSession(sessionId);
-        const { markdown, title, createdMs } = messagesToMarkdown(session, currentCfg);
-
-        const dateStr = new Date(createdMs).toISOString().slice(0, 10);
-        const safeTitle = sanitizeTitle(title);
-        const filename = `${dateStr} - ${safeTitle}.md`;
-        const logDir = resolveLogDir(currentCfg.vaultPath, currentCfg.logSubdir);
-
-        await mkdir(logDir, { recursive: true });
-
-        const index = await loadIndex();
-        const previousFilename = index[sessionId];
-
-        if (previousFilename && previousFilename !== filename) {
-          await unlink(path.join(logDir, previousFilename)).catch(() => {});
+        for await (const event of ctx.event.subscribe({ types: [...DONE_EVENTS], signal })) {
+          backoff = 1000;
+          if (!DONE_EVENTS.has(event?.type)) continue;
+          if (!firstSight(event.id)) continue;
+          const sid = eventProps(event).sessionID;
+          if (!sid) continue;
+          void autoExport(ctx, sid);
         }
-
-        await writeFile(path.join(logDir, filename), markdown);
-
-        index[sessionId] = filename;
-        await saveIndex(index);
       } catch (err) {
-        await logToFile(`gagal export sesi: ${err?.stack || err}`);
+        if (signal.aborted) break;
+        await logToFile(`event stream: ${err?.message ?? err}`);
       }
-    },
-  };
+      if (signal.aborted) break;
+      await new Promise((resolve) => setTimeout(resolve, backoff));
+      backoff = Math.min(backoff * 2, 60_000);
+    }
+  })();
+}
+
+// ─── Plugin definition ──────────────────────────────────────────────────
+
+const plugin = {
+  id: "obsidian-export",
+  async setup(ctx) {
+    const cfg = getConfig();
+    if (!cfg.vaultPath) {
+      await logToFile(
+        `${PKG_NAME} v${PKG_VERSION}: OBSIDIAN_VAULT_PATH is not set. ` +
+          "The plugin is loaded but will not write anything until it is.\n" +
+          '  export OBSIDIAN_VAULT_PATH="/path/to/vault"'
+      );
+    } else {
+      await logToFile(
+        `${PKG_NAME} v${PKG_VERSION} loaded. Notes → ${resolveLogDir(cfg.vaultPath, cfg.logSubdir)}`
+      );
+    }
+
+    const abort = new AbortController();
+    const registrations = [];
+
+    try {
+      registrations.push(
+        await ctx.tool.transform((editor) => {
+          editor.add({
+            name: TOOL_NAME,
+            description: TOOL_DESCRIPTION,
+            options: { codemode: false },
+            input: TOOL_INPUT,
+            async execute(input, context) {
+              return { content: await executeExport(ctx, input, context) };
+            },
+          });
+        })
+      );
+    } catch (err) {
+      await logToFile(`tool registration failed: ${err?.stack || err}`);
+    }
+
+    subscribeToFinishedTurns(ctx, abort.signal);
+
+    return async () => {
+      abort.abort();
+      for (const reg of registrations) {
+        try {
+          await reg?.dispose?.();
+        } catch {}
+      }
+    };
+  },
 };
+
+// Internals for standalone tests; non-enumerable so the loader never sees it.
+Object.defineProperty(plugin, "__test", {
+  value: {
+    getConfig,
+    resolveLogDir,
+    sanitizeTitle,
+    buildFilename,
+    messagesToMarkdown,
+    writeSessionNote,
+    executeExport,
+    autoExport,
+    fetchSession,
+    TOOL_INPUT,
+  },
+  enumerable: false,
+});
+
+export default plugin;

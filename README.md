@@ -1,118 +1,64 @@
 # opencode-obsidian-export
 
-[![npm version](https://badge.fury.io/js/opencode-obsidian-export.svg)](https://www.npmjs.com/package/opencode-obsidian-export)
-[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+Export your [OpenCode](https://opencode.ai) sessions to an Obsidian vault as Markdown notes. A note is written automatically after every successful turn, and the agent can also export on demand with the `export_to_obsidian` tool.
 
-Auto-save your [opencode](https://opencode.ai) chat sessions as readable Markdown notes in your Obsidian vault — every time a session goes idle, it's synced automatically. No manual export, no extra steps.
+**Requires OpenCode >= 2.4 (V2 plugin API).** For OpenCode 1.x use version 1.0.0 of this package.
 
-## Why
+## Install
 
-opencode already lets you resume a session with `opencode -s <session-id>`, but there's no easy way to *browse* or *search* your past conversations alongside your other notes. This plugin writes each session to your Obsidian vault as a normal `.md` file, so it shows up in Obsidian's native search, graph view, etc.
-
-## Setup
-
-### 1. Install (npm — recommended)
-
-Add to your `opencode.json` (project root or `~/.config/opencode/opencode.json`):
+Add the package to the `plugins` array in your `opencode.json` (project root or `~/.config/opencode/opencode.json`). V1 used `plugin`; V2 uses `plugins`. See [Building plugins](https://opencode.ai/docs/build/plugins), [Server plugins](https://opencode.ai/docs/build/plugins/server) and the [V1 migration guide](https://opencode.ai/docs/build/plugins/migrate-v1).
 
 ```json
 {
-  "plugin": ["opencode-obsidian-export"]
+  "plugins": ["opencode-obsidian-export"]
 }
 ```
 
-Opencode auto-installs it with Bun. No manual `npm install` needed.
-
-### 2. Set vault path
-
-Tell the plugin where your Obsidian vault is:
-
-**Linux / macOS** — tambah ke `~/.bashrc` atau `~/.zshrc`:
-```bash
-export OBSIDIAN_VAULT_PATH="/home/username/MyVault"
-```
-
-**Windows (PowerShell)** — tambah ke `$PROFILE`:
-```powershell
-$env:OBSIDIAN_VAULT_PATH = "C:\Users\Username\MyVault"
-```
-
-### 3. Restart opencode
-
-Done. Sessions will auto-save to `<vault>/OpenCode-Logs/`.
-
----
-
-### Manual install (no npm)
-
-Alternatively, download `index.js` and place it in:
-
-- **Linux / macOS:** `~/.config/opencode/plugin/index.js`
-- **Windows:** `%APPDATA%\opencode\plugin\index.js` or `%USERPROFILE%\.config\opencode\plugin\index.js`
-
-Then install the optional dependency (for auto-fixing malformed JSON):
+Then point it at your vault and restart OpenCode:
 
 ```bash
-cd ~/.config/opencode/plugin
-npm install jsonrepair
+export OBSIDIAN_VAULT_PATH="$HOME/MyVault"   # a leading ~ is expanded too
 ```
 
-## Custom labels
+Notes go to `<vault>/OpenCode-Logs/`.
 
-Set these env vars to customize the labels used in the generated markdown:
+## Configuration (environment variables)
 
-```bash
-export OPENCODE_USER_NAME="You"            # 👤 user label (default: "You")
-export OPENCODE_ASSISTANT_NAME="Assistant" # 🤖 assistant label (default: "Assistant")
-export OPENCODE_SESSION_PREFIX="Session"   # 📝 title prefix (default: "Session")
-export OPENCODE_LOG_SUBDIR="OpenCode-Logs" # 📁 subfolder in vault (default: "OpenCode-Logs")
-```
+| Variable | Default | Meaning |
+|---|---|---|
+| `OBSIDIAN_VAULT_PATH` | none (required) | Vault directory. Without it the plugin loads but writes nothing. |
+| `OPENCODE_LOG_SUBDIR` | `OpenCode-Logs` | Subfolder inside the vault. |
+| `OPENCODE_FILENAME_FORMAT` | `{date} - {title}` | File name template. Tokens: `{date}` (session creation date, `YYYY-MM-DD`), `{hostname}`, `{title}`, `{sessionId}`. `.md` is added. |
+| `OPENCODE_USER_NAME` | `You` | User label in the transcript. |
+| `OPENCODE_ASSISTANT_NAME` | `Assistant` | Assistant label in the transcript. |
+| `OPENCODE_SESSION_PREFIX` | `Session` | Prefix of the note's H1 title. |
 
-Example — for a Raya-chan character setup:
+## What it does
 
-```bash
-export OPENCODE_USER_NAME="Tuan Adit"
-export OPENCODE_ASSISTANT_NAME="Raya-chan"
-export OPENCODE_SESSION_PREFIX="Raya-chan session"
-export OPENCODE_LOG_SUBDIR="RayaChan-Logs"
-```
-
-## How it works
-
-opencode's plugin system exposes a `session.idle` event, which fires whenever a session finishes responding and is waiting for the next input. This plugin listens for that event and:
-
-1. Runs `opencode export <sessionID>` to get the session as JSON
-2. Extracts the actual conversation text (skips internal step/reasoning metadata)
-3. Writes it to your vault as `YYYY-MM-DD - <title>.md`
-
-Because the file is keyed by session ID (tracked via `.session-index.json`), re-syncing an ongoing conversation updates the same file instead of creating duplicates. Old files with different titles for the same session are cleaned up automatically.
-
-## Important notes
-
-- **Security:** Sessions are saved in plaintext. Don't paste secrets (API keys, passwords) into chats you plan to sync, or exclude the log folder from any cloud sync / git repo.
-- **No TUI noise:** Plugin logs go to `.plugin.log` inside the log folder, not to the terminal — won't interfere with opencode's UI or `opencode export` stdout.
-- **Large sessions safe:** `maxBuffer` is set to 100MB. Sessions with massive tool call outputs won't get truncated.
-- **JSON repair:** If the export JSON is malformed (edge case), the plugin tries to auto-fix it using `jsonrepair` before giving up and dumping a debug file.
-- This is plain-text history, not semantic search. If you want to *ask* your notes questions, that's a separate project (RAG over your vault) — out of scope here.
-
-## File structure
+- **Auto export:** on `session.execution.succeeded` the session is written as `<format> Transcript.md`. Re-exports update the same file (tracked in `.session-index.json`), and renamed sessions have their old file removed. Failed or interrupted runs are skipped.
+- **`export_to_obsidian` tool:** writes the note on demand. Inputs: `summary` (narrative written by the agent, placed first in the note's Agent Context block), `transcript` (`false` writes a summary-only note, named `... Summary.md`), `filename` (override, same tokens as above) and `sessionId` (default: the current session). Summary and transcript notes of one session coexist.
+- **Agent Context block:** every note starts with YAML front matter and a distilled block (goal, highlights, files touched, tools used, diff stat, tokens, cost) so a future agent can load the note and resume.
 
 ```
 <vault>/
 └── OpenCode-Logs/
-    ├── YYYY-MM-DD - Session Title.md   ← session notes
-    ├── .session-index.json             ← tracks session → file mapping
-    └── .plugin.log                     ← internal plugin logs
+    ├── 2026-01-31 - Fix login bug Transcript.md
+    ├── 2026-01-31 - Fix login bug Summary.md
+    ├── .session-index.json   ← session → file mapping
+    └── .plugin.log           ← plugin log (never printed to the terminal)
 ```
 
-## Compatibility
+## Known limits
 
-- ✅ Linux
-- ✅ macOS
-- ✅ Windows
-- ✅ opencode ≥ 0.x (plugin API)
-- ✅ Node ≥ 18
+- **Compaction:** the plugin reads messages through `ctx.session.context`, which returns only the messages since the last compaction. After a compaction, later exports of that session contain only the part since then.
+- Sessions are saved as plaintext. Do not sync the log folder anywhere you would not put a chat transcript, and keep secrets out of chats you export.
+
+## Development
+
+```bash
+node --check index.js
+```
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
