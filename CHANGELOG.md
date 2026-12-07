@@ -2,6 +2,11 @@
 
 Entries marked *(reconstructed)* were written after the fact from the code of the successive versions. Those versions were never tagged or released one by one, so the exact split of features across 2.1.0 to 2.4.1 is best effort. 2.0.0, 2.5.0 and later are first-hand.
 
+## 2.6.0
+
+- The local config file is also looked for in `$OPENCODE_CONFIG_DIR/obsidian-export.json` and `$XDG_CONFIG_HOME/opencode/obsidian-export.json`, for a server whose home is not where its config lives (a container whose config directory is set through the environment). Order: `OBSIDIAN_EXPORT_CONFIG` (exact file, always wins), then the first of `~/.config/opencode/obsidian-export.json`, the `OPENCODE_CONFIG_DIR` one, the `XDG_CONFIG_HOME` one that exists; when none exists the `~/.config/opencode` path is the (absent) default. A machine that uses the default location behaves exactly as before.
+- The "no vault configured" message (log and tool answer) now lists every place the file can live.
+
 ## 2.5.1
 
 - Published to npm as `@rahulsharma0810/opencode-obsidian-export` (the unscoped name belongs to the upstream 1.x package). `publishConfig.access` is `public`.

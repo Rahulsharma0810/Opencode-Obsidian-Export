@@ -103,7 +103,7 @@ test("auto export with the vault absent: ERROR in the fallback log, vault not cr
   const cleanup = await plugin.setup(ctx);
   await waitFor(async () => /auto export failed for ses_L: .*vault .*late-vault does not exist/.test(await sb.read(sb.fallbackLog)));
   const fb = await sb.read(sb.fallbackLog);
-  assert.match(fb, /\] \[[^\]]+\] ERROR opencode-obsidian-export v2\.5\.\d+: vault .* does not exist, nothing will be written until it does/, "startup error, host tagged");
+  assert.match(fb, /\] \[[^\]]+\] ERROR opencode-obsidian-export v2\.\d+\.\d+: vault .* does not exist, nothing will be written until it does/, "startup error, host tagged");
   assert.ok(!fb.includes(sb.home), "home folder is redacted in the log");
   assert.equal((await readdir(sb.root)).includes("late-vault"), false, "the vault is never created");
 

@@ -35,7 +35,7 @@ Every setting resolves on its own through four layers. The first layer that has 
 
 1. **Entry options**: the `options` object of this plugin's entry in `opencode.json`:
    `{ "package": "@rahulsharma0810/opencode-obsidian-export", "options": { "vaultPath": "~/MyVault" } }`.
-2. **Local file**: `~/.config/opencode/obsidian-export.json`, or the path in `OBSIDIAN_EXPORT_CONFIG`. A JSON object with the same keys as the options.
+2. **Local file**: a JSON object with the same keys as the options. Looked for at the path in `OBSIDIAN_EXPORT_CONFIG` (an exact file, always wins), else at the first of these that exists: `~/.config/opencode/obsidian-export.json`, `$OPENCODE_CONFIG_DIR/obsidian-export.json`, `$XDG_CONFIG_HOME/opencode/obsidian-export.json` (the last two are for a server whose home is not where its config lives, such as a container). When none exists, `~/.config/opencode/obsidian-export.json` is the default.
 3. **Environment variables** (table below).
 4. **Defaults**.
 

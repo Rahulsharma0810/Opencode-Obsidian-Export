@@ -39,7 +39,7 @@ import path from "node:path";
 import os from "node:os";
 
 const PKG_NAME = "opencode-obsidian-export";
-const PKG_VERSION = "2.5.1";
+const PKG_VERSION = "2.6.0";
 
 // ─── Configuration ──────────────────────────────────────────────────────
 // Keys: vaultPath, logSubdir, userName, assistantName, sessionPrefix,
@@ -188,12 +188,40 @@ function setPluginOptions(options) {
   ENTRY_OPTIONS = options;
 }
 
+// Where the local file is looked for, in order: OBSIDIAN_EXPORT_CONFIG (an
+// exact file, always wins), then the first of these that exists:
+//   ~/.config/opencode/obsidian-export.json
+//   $OPENCODE_CONFIG_DIR/obsidian-export.json
+//   $XDG_CONFIG_HOME/opencode/obsidian-export.json
+// When none exists the first one is the (absent) path, so a machine that uses
+// the default location behaves exactly as before. The extra directories exist
+// for a server whose home is not where its config lives (a container whose
+// config dir is set through the environment).
+function configFileCandidates() {
+  const list = [path.join(os.homedir(), ".config", "opencode", "obsidian-export.json")];
+  const dir = process.env.OPENCODE_CONFIG_DIR;
+  if (typeof dir === "string" && dir.trim()) list.push(path.join(path.resolve(expandHome(dir.trim())), "obsidian-export.json"));
+  const xdg = process.env.XDG_CONFIG_HOME;
+  if (typeof xdg === "string" && xdg.trim() && path.isAbsolute(xdg.trim())) {
+    list.push(path.join(xdg.trim(), "opencode", "obsidian-export.json"));
+  }
+  return [...new Set(list)];
+}
+
 function configFilePath() {
   const fromEnv = process.env.OBSIDIAN_EXPORT_CONFIG;
   if (typeof fromEnv === "string" && fromEnv.trim()) {
     return { file: path.resolve(expandHome(fromEnv.trim())), explicit: true };
   }
-  return { file: path.join(os.homedir(), ".config", "opencode", "obsidian-export.json"), explicit: false };
+  const candidates = configFileCandidates();
+  for (const file of candidates) {
+    try {
+      if (statSync(file).isFile()) return { file, explicit: false };
+    } catch {
+      // not here
+    }
+  }
+  return { file: candidates[0], explicit: false };
 }
 
 // Parsed local file, cached by (path, mtime, size, inode): an edit is picked up
@@ -245,6 +273,14 @@ const FALLBACK_CONFIG = () => ({
   problems: [],
   configFile: { path: "", status: "absent" },
 });
+
+// Human text for "where can the local file live": the explicit path, or every
+// candidate location (home shown as ~).
+function configWhere() {
+  const { file, explicit } = configFilePath();
+  if (explicit) return redactHome(file);
+  return configFileCandidates().map(redactHome).join(" or ");
+}
 
 // Resolved configuration. Cheap (one stat) and called per export, so a changed
 // local file takes effect without a restart. Never throws. `quiet` skips the
@@ -1612,7 +1648,7 @@ async function executeExport(ctx, input, context) {
     if (!currentCfg.vaultPath) {
       return (
         "No Obsidian vault is configured, so nothing was exported. Set vaultPath in the plugin " +
-        `options, in ${redactHome(configFilePath().file)}, or export OBSIDIAN_VAULT_PATH.`
+        `options, in ${configWhere()}, or export OBSIDIAN_VAULT_PATH.`
       );
     }
 
@@ -1715,7 +1751,7 @@ function subscribeToFinishedTurns(ctx, signal) {
 // watchers or intervals to leak; the local config is checked by mtime on use.
 
 async function startupReport(cfg) {
-  const where = redactHome(configFilePath().file);
+  const where = configWhere();
   if (!cfg.vaultPath) {
     await logError(
       "vault-unset",
@@ -1801,6 +1837,7 @@ Object.defineProperty(plugin, "__test", {
     readConfigFile,
     configSummary,
     configFilePath,
+    configFileCandidates,
     fallbackLogPath,
     vaultProblem,
     logToFile,

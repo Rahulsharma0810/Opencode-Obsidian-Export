@@ -16,6 +16,8 @@ const ENV_KEYS = [
   "OPENCODE_FILENAME_FORMAT",
   "OPENCODE_PROJECT_FOLDERS",
   "OBSIDIAN_EXPORT_CONFIG",
+  "OPENCODE_CONFIG_DIR",
+  "XDG_CONFIG_HOME",
 ];
 
 export async function sandbox(name = "obsidian-export") {

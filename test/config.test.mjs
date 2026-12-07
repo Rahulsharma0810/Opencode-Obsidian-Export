@@ -184,6 +184,64 @@ test("OBSIDIAN_EXPORT_CONFIG pointing at a missing file is reported", async () =
   assert.match(c.problems[0], /OBSIDIAN_EXPORT_CONFIG points to .*does not exist/);
 });
 
+// ─── where the local file is looked for ─────────────────────────────────
+
+test("local file location: home default, then OPENCODE_CONFIG_DIR, then XDG_CONFIG_HOME; explicit variable wins", async () => {
+  delete sb.env.OBSIDIAN_EXPORT_CONFIG;
+  const homeFile = path.join(sb.home, ".config", "opencode", "obsidian-export.json");
+  const dirFile = path.join(sb.root, "ocdir", "obsidian-export.json");
+  const xdgFile = path.join(sb.root, "xdg", "opencode", "obsidian-export.json");
+  await mkdir(path.dirname(dirFile), { recursive: true });
+  await mkdir(path.dirname(xdgFile), { recursive: true });
+  sb.env.OPENCODE_CONFIG_DIR = path.dirname(dirFile);
+  sb.env.XDG_CONFIG_HOME = path.join(sb.root, "xdg");
+
+  // nothing exists: the default (home) path, absent, not "explicit" (no noise)
+  let f = T.configFilePath();
+  assert.deepEqual(f, { file: homeFile, explicit: false });
+  assert.equal(T.getConfig().configFile.status, "absent");
+  assert.deepEqual(T.getConfig().problems, []);
+
+  await writeFile(xdgFile, JSON.stringify({ vaultPath: sb.vault, logSubdir: "FromXdg" }));
+  assert.equal(T.configFilePath().file, xdgFile);
+  assert.equal(T.getConfig().logSubdir, "FromXdg");
+  assert.equal(T.getConfig().sources.logSubdir, "file");
+
+  await writeFile(dirFile, JSON.stringify({ vaultPath: sb.vault, logSubdir: "FromDir" }));
+  assert.equal(T.configFilePath().file, dirFile, "OPENCODE_CONFIG_DIR before XDG_CONFIG_HOME");
+  assert.equal(T.getConfig().logSubdir, "FromDir");
+
+  await mkdir(path.dirname(homeFile), { recursive: true });
+  await writeFile(homeFile, JSON.stringify({ vaultPath: sb.vault, logSubdir: "FromHome" }));
+  assert.equal(T.configFilePath().file, homeFile, "the home default wins when it exists, so machines using it are unchanged");
+  assert.equal(T.getConfig().logSubdir, "FromHome");
+
+  sb.env.OBSIDIAN_EXPORT_CONFIG = sb.cfgFile;
+  await sb.writeConfig({ vaultPath: sb.vault, logSubdir: "FromExplicit" });
+  assert.deepEqual(T.configFilePath(), { file: sb.cfgFile, explicit: true });
+  assert.equal(T.getConfig().logSubdir, "FromExplicit");
+  await rm(path.join(sb.home, ".config"), { recursive: true, force: true });
+});
+
+test("a relative XDG_CONFIG_HOME is ignored; the 'no vault' error names every place to put the file", async () => {
+  delete sb.env.OBSIDIAN_EXPORT_CONFIG;
+  await rm(path.join(sb.home, ".config"), { recursive: true, force: true }); // left by the previous test
+  sb.env.XDG_CONFIG_HOME = "relative/dir";
+  sb.env.OPENCODE_CONFIG_DIR = path.join(sb.root, "ocdir2");
+  assert.equal(T.configFileCandidates().length, 2);
+  const ctx = fakeCtx();
+  const cleanup = await plugin.setup(ctx);
+  try {
+    await T.flushLog();
+    const fb = await sb.read(path.join(sb.home, ".config", "opencode", "obsidian-export.log")); // beside the default candidate
+    assert.match(fb, /no vaultPath configured.*~\/\.config\/opencode\/obsidian-export\.json or .*ocdir2\/obsidian-export\.json/, fb);
+    const out = await ctx.added[0].execute({ sessionId: "ses_X" }, { sessionID: "ses_X" });
+    assert.match(out.content, /ocdir2\/obsidian-export\.json/);
+  } finally {
+    await cleanup(); // never leave the event loop running, whatever the assertions did
+  }
+});
+
 // ─── reload when the local file changes ─────────────────────────────────
 
 test("local file is re-read when it changes, and ignored once removed", async () => {
@@ -206,7 +264,7 @@ test("local file is re-read when it changes, and ignored once removed", async ()
   assert.equal(c.vaultPath, sb.vault, "back to env");
   await T.flushLog();
   await cleanup();
-  assert.match(await sb.read(logPath("One")), /v2\.5\.1 loaded\..*logSubdir=One \(file\)/);
+  assert.match(await sb.read(logPath("One")), /v2\.6\.0 loaded\..*logSubdir=One \(file\)/);
   assert.match(await sb.read(logPath("Two")), /config reloaded: .*logSubdir=Two \(file\)/);
   assert.match(await sb.read(logPath("OpenCode-Logs")), /config reloaded: .*logSubdir=OpenCode-Logs \(default\)/);
 });
@@ -273,7 +331,7 @@ test("one redacted startup line with the layer of each value", async () => {
   const log = await sb.read(logPath("Sub/Dir"));
   const loaded = lines(log).filter((l) => l.includes("loaded."));
   assert.equal(loaded.length, 1);
-  assert.match(loaded[0], /opencode-obsidian-export v2\.5\.1 loaded\./);
+  assert.match(loaded[0], /opencode-obsidian-export v2\.6\.0 loaded\./);
   assert.ok(loaded[0].includes("vaultPath=~/Brain (file)"), loaded[0]);
   assert.ok(loaded[0].includes("logSubdir=Sub/Dir (options)"), loaded[0]);
   assert.ok(loaded[0].includes('filenameFormat="{hostname} - {title}" (file)'), loaded[0]);
