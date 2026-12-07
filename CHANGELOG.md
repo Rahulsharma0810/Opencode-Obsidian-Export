@@ -4,6 +4,7 @@ Entries marked *(reconstructed)* were written after the fact from the code of th
 
 ## 2.5.1
 
+- Published to npm as `@rahulsharma0810/opencode-obsidian-export` (the unscoped name belongs to the upstream 1.x package). `publishConfig.access` is `public`.
 - Every log line now carries the host name (`[ts] [host] message`). A synced vault's `.plugin.log` is appended to by every machine, and lines could not be told apart.
 - Notes get `exported_by: "opencode-obsidian-export <version>"` in the front matter (refreshed on every write), so the writing version can be read off a note.
 - Tests: automatic export with an absent vault (logged as an error in the fallback log, vault not created, nothing thrown) and recovery once the vault exists, host tag, version stamp. No behaviour change otherwise.

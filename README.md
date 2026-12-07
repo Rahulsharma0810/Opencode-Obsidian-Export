@@ -10,9 +10,11 @@ Add the package to the `plugins` array in your `opencode.json` (project root or 
 
 ```json
 {
-  "plugins": ["opencode-obsidian-export"]
+  "plugins": ["@rahulsharma0810/opencode-obsidian-export"]
 }
 ```
+
+The unscoped name `opencode-obsidian-export` on npm is the upstream package (OpenCode 1.x, version 1.x). This fork's V2 releases are published under the scope above. A git spec also works: `github:Rahulsharma0810/Opencode-Obsidian-Export#v2.5.1`.
 
 The plugin can also run as a loose file: copy `index.js` to `~/.config/opencode/plugins/opencode-obsidian-export.js`. A loose file gets no entry options, so use the local config file below.
 
@@ -32,7 +34,7 @@ Notes go to `<vault>/OpenCode-Logs/`.
 Every setting resolves on its own through four layers. The first layer that has a valid value wins:
 
 1. **Entry options**: the `options` object of this plugin's entry in `opencode.json`:
-   `{ "package": "opencode-obsidian-export", "options": { "vaultPath": "~/MyVault" } }`.
+   `{ "package": "@rahulsharma0810/opencode-obsidian-export", "options": { "vaultPath": "~/MyVault" } }`.
 2. **Local file**: `~/.config/opencode/obsidian-export.json`, or the path in `OBSIDIAN_EXPORT_CONFIG`. A JSON object with the same keys as the options.
 3. **Environment variables** (table below).
 4. **Defaults**.
