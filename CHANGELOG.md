@@ -1,5 +1,62 @@
 # Changelog
 
+## 2.5.0
+
+Production contract for configuration, logging and shutdown. Notes written by 2.4.x stay valid; no migration.
+
+**Behaviour changes**
+
+- **The vault folder must already exist** and be writable. Before, the plugin created `vaultPath` (and any missing parents) on the first export, so a mistyped path left a stray folder behind. Now nothing is written and the problem is logged.
+- A relative `vaultPath`, a `logSubdir` that is absolute or contains `..`, and a `filenameFormat` with a path separator or an unknown `{token}` are rejected (see below). `"~user/..."` is rejected; `~` and `~/...` work as before.
+- File names never contain path separators: `/` and `\` in a format or in the tool's `filename` argument become `-`, so a note cannot be written outside its folder.
+- Plugin log lines and the config reload note go to the log of the vault that was configured *when the line was logged*, not whichever is configured when it is written.
+
+**Added**
+
+- The local config file (`~/.config/opencode/obsidian-export.json`, or `OBSIDIAN_EXPORT_CONFIG`) is now a documented, first-class layer. Precedence: entry options > local file > environment > defaults, per key.
+- Validation on load: wrong types, bad values, unknown keys and malformed JSON are ignored (per key, or per file for broken JSON), logged as one `ERROR config: ...` line, and never throw. Blank strings and `null` mean "not set".
+- The local file is re-read when its mtime or size changes (no restart, no watcher); a `config reloaded:` line records it.
+- One redacted startup line: `vaultPath`, `logSubdir`, `filenameFormat`, `projectFolders` and the layer each came from (home shown as `~`, no labels).
+- Fallback log `obsidian-export.log` next to the local config file. Errors (missing, unwritable or unconfigured vault; failed exports; event stream failures) are always written there too, so they are readable when `<vault>/<logSubdir>/.plugin.log` cannot exist. Repeated identical errors are logged once per 10 minutes.
+- The tool returns a clear message when no vault is configured or the vault is unusable.
+- Test suite (`node --test`, temp dirs only) and a GitHub Actions workflow; MIT `LICENSE`.
+
+**Fixed**
+
+- Hot reload is safe: the cleanup returned by `setup` now cancels the event-stream restart backoff timer and waits for the loop to end (it used to leave a timer of up to 60 s), disposes the tool, and drops its own entry options without touching a newer instance's.
+- Every hook catches its own errors; `setup` and the cleanup never throw.
+- The log file location is no longer cached for the life of the process, so a config change moves logging with it.
+
+**Other**
+
+- `engines.node` is now `>=20` (CI covers 20 and 22).
+
+## 2.4.1
+
+- Local config file layer: `~/.config/opencode/obsidian-export.json`, or the path in `OBSIDIAN_EXPORT_CONFIG`, between entry options and environment variables. A loose plugin file gets no entry options, and a service started by launchd or OpenChamber does not inherit the shell's `OBSIDIAN_VAULT_PATH`. (Shipped as a patch on 2.4.0; not documented until 2.5.0.)
+
+## 2.4.0
+
+- Plugin options: the `options` of the plugin's entry in `opencode.json` override environment variables. Keys: `vaultPath`, `logSubdir`, `userName`, `assistantName`, `sessionPrefix`, `filenameFormat`, `projectFolders`. A leading `~` is expanded.
+- `OPENCODE_PROJECT_FOLDERS` / `projectFolders` switch for the project folder layout.
+
+## 2.3.0
+
+- Project folders: new notes go to `<logSubdir>/<project>/`, where the project is the git repository of the session's directory (a linked worktree maps to its main repository, a non-git directory to its own name, no directory to `_unsorted`). Existing notes never move. Front matter gains `project`.
+- Speaker labels: root user turns are the person; in a child session the "user" turn is labelled as the parent agent's prompt; assistant turns show their agent and model (model on the first turn and whenever it changes).
+- Workflow run table: a session with two or more workflow agents gets a one-row-per-agent overview (task, agent, model, tokens, session id), rebuilt from the blocks on every write.
+
+## 2.2.0
+
+- One note per root session. Subagent, OpenChamber operator-child and workflow-agent sessions are nested blocks inside the root's note, delimited by `<!-- session:<id> begin kind=... -->` / `<!-- session:<id> end -->`. A finished turn rewrites only its own block; siblings and children are preserved, creation order is kept, and headings are demoted so the note's outline mirrors the session tree. Parents come from `Session.parentID` or `metadata.openchamber.parentID`.
+- Atomic writes (temp file + rename), `.tree-index.json` (child to parent) for children whose parent is no longer readable, 2 MB cap per block with a truncation line, collision-safe file names, repair of unterminated blocks, marker-like text in messages defused. Workflow-agent blocks are compact (prompt and final answer).
+- Summary-only exports (`transcript: false`) stay standalone per-session notes.
+
+## 2.1.0
+
+- Rewritten onto the documented OpenCode V2 plugin context: `ctx.tool.transform`, `ctx.event.subscribe` (`session.execution.succeeded`), `ctx.session.get` / `ctx.session.context`.
+- One write queue and one set of seen event ids shared by all plugin instances in a process, so concurrent exports cannot lose index updates and an event is handled once.
+
 ## 2.0.0
 
 **Breaking: requires OpenCode >= 2.4 (V2 plugin API). Not compatible with OpenCode 1.x; stay on 1.0.0 there.**
@@ -16,3 +73,7 @@
 ## 1.0.0
 
 - Initial npm release for OpenCode 1.x.
+
+---
+
+Entries 2.1.0 to 2.4.1 are reconstructed from the code of the successive versions; they were never tagged, so the exact split of features across those versions is best effort.
