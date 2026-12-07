@@ -39,7 +39,7 @@ import path from "node:path";
 import os from "node:os";
 
 const PKG_NAME = "opencode-obsidian-export";
-const PKG_VERSION = "2.5.0";
+const PKG_VERSION = "2.5.1";
 
 // ─── Configuration ──────────────────────────────────────────────────────
 // Keys: vaultPath, logSubdir, userName, assistantName, sessionPrefix,
@@ -361,8 +361,18 @@ async function appendFallback(line) {
 
 // `cfg` is the configuration at the time the line was logged, so a line about
 // one vault is never written into another vault's log after a config change.
+// Every line carries the host name: the vault's .plugin.log can be shared by
+// several machines (a synced vault), and the lines must say whose they are.
+const logHost = () => {
+  try {
+    return os.hostname().split(".")[0] || "unknown-host";
+  } catch {
+    return "unknown-host";
+  }
+};
+
 async function writeLogLine(message, alsoFallback, cfg) {
-  const line = `[${new Date().toISOString()}] ${message}\n`;
+  const line = `[${new Date().toISOString()}] [${logHost()}] ${message}\n`;
   let wrotePrimary = false;
   try {
     if (cfg?.vaultPath && (await vaultProblem(cfg.vaultPath)) === null) {
@@ -651,6 +661,7 @@ function buildFrontMatterLines(info, project) {
     `model: ${YAML_ESCAPE(formatModel(info.model))}`,
     `directory: ${YAML_ESCAPE(sessionDirectory(info))}`,
     `resume_cmd: ${YAML_ESCAPE(`opencode --session ${info.id || ""}`)}`,
+    `exported_by: ${YAML_ESCAPE(`${PKG_NAME} ${PKG_VERSION}`)}`,
     "tags: [opencode-session, agent-context]",
     "---",
   ];

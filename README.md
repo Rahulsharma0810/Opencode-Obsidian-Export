@@ -72,15 +72,20 @@ Example `~/.config/opencode/obsidian-export.json`:
 The plugin never writes to the terminal. At startup it logs one redacted line (home folder shown as `~`, no labels or names) with the resolved settings and the layer each came from:
 
 ```
-[2026-12-07T16:53:38.965Z] opencode-obsidian-export v2.5.0 loaded. vaultPath=~/Brain (file), logSubdir=_Shared_Systems/Opencode (file), filenameFormat="{hostname} - {title}" (file), projectFolders=true (default), configFile=~/.config/opencode/obsidian-export.json [ok]
+[2026-12-07T16:53:38.965Z] [my-mac] opencode-obsidian-export v2.5.1 loaded. vaultPath=~/Brain (file), logSubdir=_Shared_Systems/Opencode (file), filenameFormat="{hostname} - {title}" (file), projectFolders=true (default), configFile=~/.config/opencode/obsidian-export.json [ok]
 ```
+
+Every line carries the machine's host name (`[my-mac]`), because a synced vault means several machines can append to the same `.plugin.log`. Every note's front matter has `exported_by: "opencode-obsidian-export <version>"`, so you can tell which version wrote it.
 
 - Normal log: `<vault>/<logSubdir>/.plugin.log`.
 - Fallback log: `obsidian-export.log` next to the local config file (`~/.config/opencode/obsidian-export.log` by default; 256 KB, then rotated once). **Errors are always written here too**, and normal lines land here whenever the vault log cannot be written. So a missing or unwritable vault, or no vault configured at all, shows up in a file you can read:
 
 ```
-ERROR opencode-obsidian-export v2.5.0: vault ~/Brain does not exist, nothing will be written until it does. (...)
+[2026-12-07T17:05:24.452Z] [my-mac] ERROR opencode-obsidian-export v2.5.1: vault ~/Brain does not exist, nothing will be written until it does. (...)
+[2026-12-07T17:09:10.100Z] [my-mac] ERROR auto export failed for ses_...: Error: vault ~/Brain does not exist
 ```
+
+The check runs again on every export (a repeated identical error is logged once per 10 minutes), so creating or mounting the vault is enough: the next finished turn writes its note, no restart needed.
 
 ## What it does
 

@@ -82,6 +82,50 @@ test("a failing export is logged, never thrown, and the loop keeps going", async
   await cleanup();
 });
 
+// ─── absent vault on the automatic path: loud, never created, recovers ──
+
+test("auto export with the vault absent: ERROR in the fallback log, vault not created, nothing thrown; works once the vault exists", async () => {
+  const missing = path.join(sb.root, "late-vault");
+  await rm(missing, { recursive: true, force: true });
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const ctx = fakeCtx({
+    options: { vaultPath: missing, logSubdir: "Logs", projectFolders: false },
+    sessions: { ses_L: simpleSession("ses_L", "Late") },
+    subscribe() {
+      return (async function* () {
+        yield done("e-late-1", "ses_L"); // vault absent
+        await gate;
+        yield done("e-late-2", "ses_L"); // vault now present
+      })();
+    },
+  });
+  const cleanup = await plugin.setup(ctx);
+  await waitFor(async () => /auto export failed for ses_L: .*vault .*late-vault does not exist/.test(await sb.read(sb.fallbackLog)));
+  const fb = await sb.read(sb.fallbackLog);
+  assert.match(fb, /\] \[[^\]]+\] ERROR opencode-obsidian-export v2\.5\.\d+: vault .* does not exist, nothing will be written until it does/, "startup error, host tagged");
+  assert.ok(!fb.includes(sb.home), "home folder is redacted in the log");
+  assert.equal((await readdir(sb.root)).includes("late-vault"), false, "the vault is never created");
+
+  await mkdir(missing, { recursive: true });
+  release();
+  await waitFor(async () => (await notes(path.join(missing, "Logs"))).length === 1);
+  await cleanup();
+});
+
+test("log lines carry the host name; notes carry the version that wrote them", async () => {
+  const ctx = fakeCtx({ options: opts(), sessions: { ses_H: simpleSession("ses_H", "Host") } });
+  const cleanup = await plugin.setup(ctx);
+  const out = await ctx.added[0].execute({ sessionId: "ses_H" }, { sessionID: "ses_H" });
+  await T.flushLog();
+  await cleanup();
+  const log = await sb.read(path.join(sb.vault, "Logs", ".plugin.log"));
+  const host = (await import("node:os")).default.hostname().split(".")[0];
+  assert.ok(log.includes(`] [${host}] opencode-obsidian-export v`), log);
+  const note = await sb.read(out.content.split("→ ")[1].trim());
+  assert.match(note, new RegExp(`\\nexported_by: "opencode-obsidian-export ${T.PKG_VERSION.replace(/\./g, "\\.")}"\\n`));
+});
+
 // ─── hot reload: nothing may outlive cleanup ────────────────────────────
 
 test("cleanup during the restart backoff clears the timer, ends the loop and stops resubscribing", async () => {

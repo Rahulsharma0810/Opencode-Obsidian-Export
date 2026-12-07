@@ -1,5 +1,13 @@
 # Changelog
 
+Entries marked *(reconstructed)* were written after the fact from the code of the successive versions. Those versions were never tagged or released one by one, so the exact split of features across 2.1.0 to 2.4.1 is best effort. 2.0.0, 2.5.0 and later are first-hand.
+
+## 2.5.1
+
+- Every log line now carries the host name (`[ts] [host] message`). A synced vault's `.plugin.log` is appended to by every machine, and lines could not be told apart.
+- Notes get `exported_by: "opencode-obsidian-export <version>"` in the front matter (refreshed on every write), so the writing version can be read off a note.
+- Tests: automatic export with an absent vault (logged as an error in the fallback log, vault not created, nothing thrown) and recovery once the vault exists, host tag, version stamp. No behaviour change otherwise.
+
 ## 2.5.0
 
 Production contract for configuration, logging and shutdown. Notes written by 2.4.x stay valid; no migration.
@@ -31,28 +39,28 @@ Production contract for configuration, logging and shutdown. Notes written by 2.
 
 - `engines.node` is now `>=20` (CI covers 20 and 22).
 
-## 2.4.1
+## 2.4.1 (reconstructed)
 
 - Local config file layer: `~/.config/opencode/obsidian-export.json`, or the path in `OBSIDIAN_EXPORT_CONFIG`, between entry options and environment variables. A loose plugin file gets no entry options, and a service started by launchd or OpenChamber does not inherit the shell's `OBSIDIAN_VAULT_PATH`. (Shipped as a patch on 2.4.0; not documented until 2.5.0.)
 
-## 2.4.0
+## 2.4.0 (reconstructed)
 
 - Plugin options: the `options` of the plugin's entry in `opencode.json` override environment variables. Keys: `vaultPath`, `logSubdir`, `userName`, `assistantName`, `sessionPrefix`, `filenameFormat`, `projectFolders`. A leading `~` is expanded.
 - `OPENCODE_PROJECT_FOLDERS` / `projectFolders` switch for the project folder layout.
 
-## 2.3.0
+## 2.3.0 (reconstructed)
 
 - Project folders: new notes go to `<logSubdir>/<project>/`, where the project is the git repository of the session's directory (a linked worktree maps to its main repository, a non-git directory to its own name, no directory to `_unsorted`). Existing notes never move. Front matter gains `project`.
 - Speaker labels: root user turns are the person; in a child session the "user" turn is labelled as the parent agent's prompt; assistant turns show their agent and model (model on the first turn and whenever it changes).
 - Workflow run table: a session with two or more workflow agents gets a one-row-per-agent overview (task, agent, model, tokens, session id), rebuilt from the blocks on every write.
 
-## 2.2.0
+## 2.2.0 (reconstructed)
 
 - One note per root session. Subagent, OpenChamber operator-child and workflow-agent sessions are nested blocks inside the root's note, delimited by `<!-- session:<id> begin kind=... -->` / `<!-- session:<id> end -->`. A finished turn rewrites only its own block; siblings and children are preserved, creation order is kept, and headings are demoted so the note's outline mirrors the session tree. Parents come from `Session.parentID` or `metadata.openchamber.parentID`.
 - Atomic writes (temp file + rename), `.tree-index.json` (child to parent) for children whose parent is no longer readable, 2 MB cap per block with a truncation line, collision-safe file names, repair of unterminated blocks, marker-like text in messages defused. Workflow-agent blocks are compact (prompt and final answer).
 - Summary-only exports (`transcript: false`) stay standalone per-session notes.
 
-## 2.1.0
+## 2.1.0 (reconstructed)
 
 - Rewritten onto the documented OpenCode V2 plugin context: `ctx.tool.transform`, `ctx.event.subscribe` (`session.execution.succeeded`), `ctx.session.get` / `ctx.session.context`.
 - One write queue and one set of seen event ids shared by all plugin instances in a process, so concurrent exports cannot lose index updates and an event is handled once.
@@ -73,7 +81,3 @@ Production contract for configuration, logging and shutdown. Notes written by 2.
 ## 1.0.0
 
 - Initial npm release for OpenCode 1.x.
-
----
-
-Entries 2.1.0 to 2.4.1 are reconstructed from the code of the successive versions; they were never tagged, so the exact split of features across those versions is best effort.
