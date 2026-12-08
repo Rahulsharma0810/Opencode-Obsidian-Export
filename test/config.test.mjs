@@ -264,7 +264,7 @@ test("local file is re-read when it changes, and ignored once removed", async ()
   assert.equal(c.vaultPath, sb.vault, "back to env");
   await T.flushLog();
   await cleanup();
-  assert.match(await sb.read(logPath("One")), /v2\.6\.0 loaded\..*logSubdir=One \(file\)/);
+  assert.match(await sb.read(logPath("One")), /v2\.6\.1 loaded\..*logSubdir=One \(file\)/);
   assert.match(await sb.read(logPath("Two")), /config reloaded: .*logSubdir=Two \(file\)/);
   assert.match(await sb.read(logPath("OpenCode-Logs")), /config reloaded: .*logSubdir=OpenCode-Logs \(default\)/);
 });
@@ -331,7 +331,7 @@ test("one redacted startup line with the layer of each value", async () => {
   const log = await sb.read(logPath("Sub/Dir"));
   const loaded = lines(log).filter((l) => l.includes("loaded."));
   assert.equal(loaded.length, 1);
-  assert.match(loaded[0], /opencode-obsidian-export v2\.6\.0 loaded\./);
+  assert.match(loaded[0], /opencode-obsidian-export v2\.6\.1 loaded\./);
   assert.ok(loaded[0].includes("vaultPath=~/Brain (file)"), loaded[0]);
   assert.ok(loaded[0].includes("logSubdir=Sub/Dir (options)"), loaded[0]);
   assert.ok(loaded[0].includes('filenameFormat="{hostname} - {title}" (file)'), loaded[0]);

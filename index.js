@@ -39,7 +39,7 @@ import path from "node:path";
 import os from "node:os";
 
 const PKG_NAME = "opencode-obsidian-export";
-const PKG_VERSION = "2.6.0";
+const PKG_VERSION = "2.6.1";
 
 // ─── Configuration ──────────────────────────────────────────────────────
 // Keys: vaultPath, logSubdir, userName, assistantName, sessionPrefix,

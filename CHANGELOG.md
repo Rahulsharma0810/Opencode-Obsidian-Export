@@ -2,6 +2,10 @@
 
 Entries marked *(reconstructed)* were written after the fact from the code of the successive versions. Those versions were never tagged or released one by one, so the exact split of features across 2.1.0 to 2.4.1 is best effort. 2.0.0, 2.5.0 and later are first-hand.
 
+## 2.6.1
+
+- Re-release of 2.6.0 with identical behaviour: the npm registry slot for 2.6.0 is stuck (E409 "Cannot publish over previously staged version", see npm/cli#9889). Use 2.6.1; 2.6.0 exists only as the git tag.
+
 ## 2.6.0
 
 - The local config file is also looked for in `$OPENCODE_CONFIG_DIR/obsidian-export.json` and `$XDG_CONFIG_HOME/opencode/obsidian-export.json`, for a server whose home is not where its config lives (a container whose config directory is set through the environment). Order: `OBSIDIAN_EXPORT_CONFIG` (exact file, always wins), then the first of `~/.config/opencode/obsidian-export.json`, the `OPENCODE_CONFIG_DIR` one, the `XDG_CONFIG_HOME` one that exists; when none exists the `~/.config/opencode` path is the (absent) default. A machine that uses the default location behaves exactly as before.
