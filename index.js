@@ -33,13 +33,13 @@
 //   3. environment    (OBSIDIAN_VAULT_PATH, OPENCODE_LOG_SUBDIR, ...)
 //   4. built-in defaults
 
-import { writeFile, appendFile, readFile, mkdir, unlink, rename, stat, access } from "node:fs/promises";
+import { writeFile, appendFile, readFile, mkdir, unlink, rename, stat, access, readdir, open } from "node:fs/promises";
 import { readFileSync, statSync, constants as fsConstants } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
 const PKG_NAME = "opencode-obsidian-export";
-const PKG_VERSION = "2.6.1";
+const PKG_VERSION = "2.7.0";
 
 // ─── Configuration ──────────────────────────────────────────────────────
 // Keys: vaultPath, logSubdir, userName, assistantName, sessionPrefix,
@@ -972,18 +972,32 @@ async function loadJsonObject(file) {
   }
 }
 
-const loadIndex = () => loadJsonObject(getIndexFilePath());
-const loadTreeIndex = () => loadJsonObject(getTreeIndexFilePath());
-
-async function saveIndex(index) {
-  const indexPath = getIndexFilePath();
-  if (indexPath) await atomicWrite(indexPath, JSON.stringify(index, null, 2));
+// Both indexes can be written by more than one machine (a synced vault folder
+// used as the log folder of several plugins). A load therefore remembers what
+// it read (a hidden snapshot), and a save re-reads the file and applies only the
+// entries THIS export added or changed, so another machine's entries written in
+// between are kept. The re-read and the rename are not one atomic step, so a
+// write landing in that few-millisecond window can still be lost; that is why
+// an entry missing from the index is also recovered from the note itself
+// (findNoteBySessionId below).
+async function loadSnapshotted(file) {
+  const obj = await loadJsonObject(file);
+  Object.defineProperty(obj, "__base", { value: { ...obj }, enumerable: false });
+  return obj;
 }
 
-async function saveTreeIndex(tree) {
-  const treePath = getTreeIndexFilePath();
-  if (treePath) await atomicWrite(treePath, JSON.stringify(tree, null, 2));
+async function saveMerged(file, obj) {
+  if (!file) return;
+  const fresh = await loadJsonObject(file);
+  const base = obj.__base || {};
+  for (const [k, v] of Object.entries(obj)) if (base[k] !== v) fresh[k] = v;
+  await atomicWrite(file, JSON.stringify(fresh, null, 2));
 }
+
+const loadIndex = () => loadSnapshotted(getIndexFilePath());
+const loadTreeIndex = () => loadSnapshotted(getTreeIndexFilePath());
+const saveIndex = (index) => saveMerged(getIndexFilePath(), index);
+const saveTreeIndex = (tree) => saveMerged(getTreeIndexFilePath(), tree);
 
 // ─── Fetch a session through the plugin context ─────────────────────────
 // `ctx.session.get()` returns the Session record (with `parentID` and
@@ -1397,6 +1411,52 @@ async function avoidCollision(logDir, desired, rootId, previous) {
   return desired.replace(/\.md$/i, ` (${rootId.slice(-6)}).md`);
 }
 
+// Recover a root session's note when its index entry is missing (lost to a
+// concurrent write, a hand-edited index, a moved vault): look for a transcript
+// note whose front matter has this session_id. Without this, the plugin would
+// write a second note. Runs only for a root with no index entry, reads the first
+// 4 KB of each .md file. Skips dot folders, `_merged` (retired flat copies) and
+// "... Summary.md" (standalone summary notes carry the same session_id).
+// Returns the path relative to the log folder, with "/" separators, or null.
+const FIND_MAX_FILES = 20000;
+
+async function findNoteBySessionId(logDir, sessionId) {
+  let seen = 0;
+  const stack = [""];
+  while (stack.length) {
+    const rel = stack.pop();
+    let entries;
+    try {
+      entries = await readdir(path.join(logDir, rel), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (e.name.startsWith(".")) continue;
+      const relPath = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) {
+        if (e.name !== "_merged") stack.push(relPath);
+        continue;
+      }
+      if (!e.isFile() || !/\.md$/i.test(e.name) || / Summary\.md$/i.test(e.name)) continue;
+      if (++seen > FIND_MAX_FILES) return null;
+      try {
+        const fh = await open(path.join(logDir, relPath), "r");
+        try {
+          const buf = Buffer.alloc(4000);
+          const { bytesRead } = await fh.read(buf, 0, 4000, 0);
+          if (frontMatterSessionId(buf.toString("utf8", 0, bytesRead)) === sessionId) return relPath;
+        } finally {
+          await fh.close();
+        }
+      } catch {
+        // unreadable file: not ours
+      }
+    }
+  }
+  return null;
+}
+
 // ─── Export one session → update the root's note ────────────────────────
 // Returns the absolute path written, or null when skipped.
 
@@ -1428,7 +1488,14 @@ async function writeTreeNote(ctx, sessionId, cfg, opts) {
   const root = chain[0];
   const rootIsTarget = chain.length === 1;
   const rootKey = `${root.id}::Transcript`;
-  const previous = index[rootKey];
+  let previous = index[rootKey];
+  if (!previous) {
+    const found = await findNoteBySessionId(logDir, root.id);
+    if (found) {
+      previous = found;
+      await logToFile(`adopted existing note ${found} for ${root.id} (its index entry was missing)`);
+    }
+  }
 
   // Folder: an existing note stays where it is; a new one goes into its
   // project's folder (or flat when project folders are off).

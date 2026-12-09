@@ -74,7 +74,7 @@ Example `~/.config/opencode/obsidian-export.json`:
 The plugin never writes to the terminal. At startup it logs one redacted line (home folder shown as `~`, no labels or names) with the resolved settings and the layer each came from:
 
 ```
-[2026-12-07T16:53:38.965Z] [my-mac] opencode-obsidian-export v2.6.1 loaded. vaultPath=~/Brain (file), logSubdir=_Shared_Systems/Opencode (file), filenameFormat="{hostname} - {title}" (file), projectFolders=true (default), configFile=~/.config/opencode/obsidian-export.json [ok]
+[2026-12-07T16:53:38.965Z] [my-mac] opencode-obsidian-export v2.7.0 loaded. vaultPath=~/Brain (file), logSubdir=_Shared_Systems/Opencode (file), filenameFormat="{hostname} - {title}" (file), projectFolders=true (default), configFile=~/.config/opencode/obsidian-export.json [ok]
 ```
 
 Every line carries the machine's host name (`[my-mac]`), because a synced vault means several machines can append to the same `.plugin.log`. Every note's front matter has `exported_by: "opencode-obsidian-export <version>"`, so you can tell which version wrote it.
@@ -83,7 +83,7 @@ Every line carries the machine's host name (`[my-mac]`), because a synced vault 
 - Fallback log: `obsidian-export.log` next to the local config file (`~/.config/opencode/obsidian-export.log` by default; 256 KB, then rotated once). **Errors are always written here too**, and normal lines land here whenever the vault log cannot be written. So a missing or unwritable vault, or no vault configured at all, shows up in a file you can read:
 
 ```
-[2026-12-07T17:05:24.452Z] [my-mac] ERROR opencode-obsidian-export v2.6.1: vault ~/Brain does not exist, nothing will be written until it does. (...)
+[2026-12-07T17:05:24.452Z] [my-mac] ERROR opencode-obsidian-export v2.7.0: vault ~/Brain does not exist, nothing will be written until it does. (...)
 [2026-12-07T17:09:10.100Z] [my-mac] ERROR auto export failed for ses_...: Error: vault ~/Brain does not exist
 ```
 
@@ -105,6 +105,14 @@ The check runs again on every export (a repeated identical error is logged once 
     ├── .tree-index.json      ← child → parent, for orphaned children
     └── .plugin.log           ← plugin log (never printed to the terminal)
 ```
+
+## One log folder, several machines
+
+Several machines can write into one log folder (a synced vault). Notes are safe: a note is named after the host (`{hostname}` in `filenameFormat`) and a note is only ever rewritten by the plugin that has its session. The two index files are shared, so:
+
+- A save re-reads the index and applies only the entries this export changed, so entries another machine wrote in between are kept. Re-read and rename are not one atomic step, so a write landing in that few-millisecond window can still be lost.
+- A root session whose index entry is missing is looked up by the `session_id` in its note's front matter (the log folder is scanned once for that session, skipping dot folders, `_merged` and `... Summary.md`), and that note is updated instead of a second one being created. `.plugin.log` records `adopted existing note ...`. Standalone summary notes (`transcript: false`) are not recovered this way.
+- To rule out any sharing, give each machine its own `logSubdir` (for example `_Shared_Systems/Opencode/<hostname>`): each then has its own indexes and `.plugin.log`.
 
 ## Known limits
 

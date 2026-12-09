@@ -2,6 +2,14 @@
 
 Entries marked *(reconstructed)* were written after the fact from the code of the successive versions. Those versions were never tagged or released one by one, so the exact split of features across 2.1.0 to 2.4.1 is best effort. 2.0.0, 2.5.0 and later are first-hand.
 
+## 2.7.0
+
+For a log folder written by more than one machine.
+
+- **Index merge on save.** `.session-index.json` and `.tree-index.json` were loaded at the start of an export and written back whole, so a machine could overwrite entries another machine had added meanwhile. A save now re-reads the file and applies only the entries this export added or changed. A write landing between the re-read and the rename can still be lost (not atomic).
+- **Recovery of a missing index entry.** A root session with no index entry used to get a new note (or a duplicate). It is now looked up by `session_id` in the notes' front matter and its note is updated in place, in whatever folder it sits (dot folders, `_merged` and `... Summary.md` are skipped; a log line records the adoption). Runs only for a root with no entry; reads the first 4 KB of each note.
+- Not added: a host-folder option. `logSubdir` with a hostname in it (for example `_Shared_Systems/Opencode/<hostname>`) already gives a machine its own indexes and log.
+
 ## 2.6.1
 
 - Re-release of 2.6.0 with identical behaviour: the npm registry slot for 2.6.0 is stuck (E409 "Cannot publish over previously staged version", see npm/cli#9889). Use 2.6.1; 2.6.0 exists only as the git tag.

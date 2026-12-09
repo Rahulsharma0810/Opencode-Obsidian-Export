@@ -1,6 +1,6 @@
 {
   "name": "@rahulsharma0810/opencode-obsidian-export",
-  "version": "2.6.1",
+  "version": "2.7.0",
   "description": "OpenCode V2 plugin: export sessions to an Obsidian vault as markdown notes, automatically after each turn or on demand with a tool.",
   "type": "module",
   "main": "index.js",
